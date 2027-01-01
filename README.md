@@ -1,0 +1,65 @@
+# Time Tracker
+
+A minimalist, offline-first stopwatch with a memory. Built with vanilla TypeScript, HTML, CSS, and Vite — no backend, no accounts, no runtime dependencies.
+
+## Features
+
+- **Focused stopwatch**: Enter a tag, start the timer, pause, resume, and end. Only one session runs at a time, and the tag stays locked until the session ends.
+- **Timestamp-accurate tracking**: Uses `Date.now()` intervals as the source of truth (`setInterval` only refreshes the display), so time stays accurate across background tabs, sleep, page reloads, and browser restarts.
+- **Automatic statistics**: View totals for **Today**, **This week** (starting Monday), and **This month** (calendar month), including the currently running session and excluding paused time. Handles midnight crossings, local timezones, DST transitions, and case/whitespace-insensitive tag grouping.
+- **Local persistence & backup**: Saves all history and active session state in `localStorage`, with JSON export and validated import (preview + merge or replace — never silently overwrites existing data).
+- **Offline-ready**: Self-contained assets with no external requests and a lightweight service worker registered in production builds.
+
+## Project structure
+
+```text
+src/
+  types.ts        Core session and statistics types
+  timer.ts        Session lifecycle (start, pause, resume, end) & HH:MM:SS formatting
+  aggregation.ts  Local date ranges, interval overlap math, tag grouping & formatting
+  storage.ts      localStorage persistence, schema validation, JSON export/import
+  ui.ts           Minimal DOM rendering, events, and statistics panel
+  styles.css      Tokyo Night inspired dark theme
+  main.ts         App bootstrap and service worker registration
+tests/
+  timer.test.ts
+  aggregation.test.ts
+  storage.test.ts
+public/
+  sw.js           Lightweight offline asset cache
+.github/workflows/
+  deploy.yml      Automatic GitHub Pages deployment
+```
+
+## Local development
+
+Prerequisites: Node.js 20+ and npm.
+
+```bash
+# Install dependencies
+npm install
+
+# Start the development server
+npm run dev
+
+# Run unit tests
+npm test
+
+# Type-check and build for production
+npm run build
+
+# Preview the production build locally
+npm run preview
+```
+
+## Deploying to GitHub Pages
+
+Vite is configured with `base: './'`, so the compiled bundle works seamlessly at both root domains and GitHub Pages repository subpaths (`https://<username>.github.io/<repo>/`).
+
+1. Push this repository to GitHub with your default branch named `main`.
+2. Open **Settings → Pages** in your GitHub repository.
+3. Under **Build and deployment → Source**, select **GitHub Actions**.
+4. Push to `main` (or trigger the **Deploy to GitHub Pages** workflow manually from the **Actions** tab).
+
+The workflow installs dependencies, runs the test suite, builds the production bundle into `dist/`, and publishes it to GitHub Pages.
+

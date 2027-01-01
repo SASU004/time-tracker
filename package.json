@@ -1,0 +1,21 @@
+{
+  "name": "time-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A minimalist, offline-first, client-side time tracker built with TypeScript and Vite.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
+
