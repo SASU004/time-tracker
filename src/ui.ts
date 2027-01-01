@@ -11,6 +11,7 @@ import {
 } from './aggregation';
 import { renderBarChart, renderDonutChart } from './charts';
 import { assignTagColors } from './colors';
+import { SHORTCUT_REFERENCE, resolveGlobalShortcut } from './shortcuts';
 import {
   STORAGE_KEY,
   buildExportPayload,
@@ -118,6 +119,7 @@ export function mountApp(root: HTMLElement): () => void {
   let selectedPeriod: Period = 'day';
   let anchorMs = Date.now();
   let isStatsOpen = false;
+  let isShortcutsOpen = false;
   let importNotice: ImportNoticeState = { kind: 'none' };
   let lastRenderedClock = '';
   let lastRenderedStatus: TimerStatus | null = null;
@@ -134,9 +136,19 @@ export function mountApp(root: HTMLElement): () => void {
   shell.className = 'app-shell';
   shell.dataset.status = 'idle';
 
-  // Top bar (only the subtle Statistics trigger)
+  // Top bar (subtle shortcut help + Statistics triggers)
   const topBar = document.createElement('header');
   topBar.className = 'top-bar';
+
+  const shortcutsButton = document.createElement('button');
+  shortcutsButton.type = 'button';
+  shortcutsButton.className = 'icon-btn help-trigger';
+  shortcutsButton.setAttribute('aria-label', 'Keyboard shortcuts');
+  shortcutsButton.title = 'Keyboard shortcuts';
+  const helpGlyph = document.createElement('span');
+  helpGlyph.textContent = '?';
+  helpGlyph.setAttribute('aria-hidden', 'true');
+  shortcutsButton.appendChild(helpGlyph);
 
   const statsButton = document.createElement('button');
   statsButton.type = 'button';
@@ -145,7 +157,7 @@ export function mountApp(root: HTMLElement): () => void {
   const statsBtnLabel = document.createElement('span');
   statsBtnLabel.textContent = 'Statistics';
   statsButton.appendChild(statsBtnLabel);
-  topBar.appendChild(statsButton);
+  topBar.append(shortcutsButton, statsButton);
 
   // Main centered timer stage
   const stage = document.createElement('main');
@@ -411,7 +423,72 @@ export function mountApp(root: HTMLElement): () => void {
   statsPanel.append(sheetChrome, statsTop, statsScroll);
   statsBackdrop.appendChild(statsPanel);
 
-  shell.append(topBar, stage, statsBackdrop);
+  // Minimalist keyboard shortcuts reference overlay
+  const shortcutsBackdrop = document.createElement('div');
+  shortcutsBackdrop.className = 'shortcuts-backdrop';
+  shortcutsBackdrop.setAttribute('aria-hidden', 'true');
+
+  const shortcutsPanel = document.createElement('section');
+  shortcutsPanel.className = 'shortcuts-panel';
+  shortcutsPanel.setAttribute('role', 'dialog');
+  shortcutsPanel.setAttribute('aria-modal', 'true');
+  shortcutsPanel.setAttribute('aria-labelledby', 'shortcuts-dialog-title');
+
+  const shortcutsHeader = document.createElement('div');
+  shortcutsHeader.className = 'shortcuts-header';
+
+  const shortcutsTitle = document.createElement('h2');
+  shortcutsTitle.id = 'shortcuts-dialog-title';
+  shortcutsTitle.className = 'shortcuts-title';
+  shortcutsTitle.textContent = 'Keyboard shortcuts';
+
+  const closeShortcutsBtn = document.createElement('button');
+  closeShortcutsBtn.type = 'button';
+  closeShortcutsBtn.className = 'icon-btn';
+  closeShortcutsBtn.setAttribute('aria-label', 'Close keyboard shortcuts');
+  closeShortcutsBtn.appendChild(createStrokeIcon('M4 4l8 8M12 4l-8 8'));
+
+  shortcutsHeader.append(shortcutsTitle, closeShortcutsBtn);
+
+  const shortcutsList = document.createElement('ul');
+  shortcutsList.className = 'shortcuts-list';
+
+  for (const item of SHORTCUT_REFERENCE) {
+    const row = document.createElement('li');
+    row.className = 'shortcuts-row';
+
+    const desc = document.createElement('span');
+    desc.className = 'shortcuts-desc';
+    desc.textContent = item.description;
+
+    const keysWrap = document.createElement('span');
+    keysWrap.className = 'shortcuts-keys';
+    item.keys.forEach((keyLabel, idx) => {
+      if (idx > 0) {
+        const plus = document.createElement('span');
+        plus.className = 'shortcuts-plus';
+        plus.textContent = '+';
+        keysWrap.appendChild(plus);
+      }
+      const kbd = document.createElement('kbd');
+      kbd.className = 'kbd';
+      kbd.textContent = keyLabel;
+      keysWrap.appendChild(kbd);
+    });
+
+    row.append(desc, keysWrap);
+    shortcutsList.appendChild(row);
+  }
+
+  const shortcutsNote = document.createElement('p');
+  shortcutsNote.className = 'shortcuts-note';
+  shortcutsNote.textContent =
+    'Some browsers reserve Ctrl + Shift + D for bookmarks; use the microphone button if intercepted.';
+
+  shortcutsPanel.append(shortcutsHeader, shortcutsList, shortcutsNote);
+  shortcutsBackdrop.appendChild(shortcutsPanel);
+
+  shell.append(topBar, stage, statsBackdrop, shortcutsBackdrop);
   root.replaceChildren(shell);
 
   function updateTabDividers(): void {
@@ -511,7 +588,14 @@ export function mountApp(root: HTMLElement): () => void {
   }
 
   function toggleVoiceInput(): void {
-    if (state.activeSession !== null || tagInput.readOnly || isStatsOpen) return;
+    if (
+      state.activeSession !== null ||
+      tagInput.readOnly ||
+      isStatsOpen ||
+      isShortcutsOpen
+    ) {
+      return;
+    }
     if (voiceStatus.dataset.kind === 'error') {
       setVoiceMessage('', 'idle');
     }
@@ -1012,9 +1096,28 @@ export function mountApp(root: HTMLElement): () => void {
     voiceController.stop();
   }
 
+  function openShortcuts(): void {
+    voiceController.stop();
+    isShortcutsOpen = true;
+    shortcutsBackdrop.classList.add('is-open');
+    shortcutsBackdrop.setAttribute('aria-hidden', 'false');
+    closeShortcutsBtn.focus();
+  }
+
+  function closeShortcuts(): void {
+    if (!isShortcutsOpen) return;
+    isShortcutsOpen = false;
+    shortcutsBackdrop.classList.remove('is-open');
+    shortcutsBackdrop.setAttribute('aria-hidden', 'true');
+    shortcutsButton.focus();
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      if (isStatsOpen) {
+      if (isShortcutsOpen) {
+        event.preventDefault();
+        closeShortcuts();
+      } else if (isStatsOpen) {
         event.preventDefault();
         closeStats();
       } else if (voiceController.isListening) {
@@ -1024,17 +1127,51 @@ export function mountApp(root: HTMLElement): () => void {
       return;
     }
 
+    const isOverlayOpen = isStatsOpen || isShortcutsOpen;
     const isTagLocked = state.activeSession !== null || tagInput.readOnly;
 
-    if (shouldTriggerFocusShortcut(event, isStatsOpen, isTagLocked)) {
+    if (shouldTriggerFocusShortcut(event, isOverlayOpen, isTagLocked)) {
       event.preventDefault();
       focusTagInputAtEnd();
       return;
     }
 
-    if (shouldTriggerVoiceShortcut(event, isStatsOpen, isTagLocked)) {
+    if (shouldTriggerVoiceShortcut(event, isOverlayOpen, isTagLocked)) {
       event.preventDefault();
       toggleVoiceInput();
+      return;
+    }
+
+    const action = resolveGlobalShortcut(event, {
+      isStatsOpen,
+      isShortcutsOpen,
+      hasActiveSession: state.activeSession !== null,
+      hasValidTag: normalizeTag(tagInput.value).length > 0,
+      isTagInputTarget: event.target === tagInput,
+      isTagInputReadOnly: tagInput.readOnly,
+    });
+
+    if (!action) return;
+
+    event.preventDefault();
+
+    switch (action) {
+      case 'start':
+        handleStart();
+        break;
+      case 'toggle-pause': {
+        const status = getSessionStatus(state.activeSession);
+        if (status === 'running') handlePause();
+        else if (status === 'paused') handleResume();
+        break;
+      }
+      case 'end':
+        handleEnd();
+        break;
+      case 'toggle-stats':
+        if (isStatsOpen) closeStats();
+        else openStats();
+        break;
     }
   }
 
@@ -1069,17 +1206,17 @@ export function mountApp(root: HTMLElement): () => void {
     updateStartButtonState();
   });
   micBtn.addEventListener('click', toggleVoiceInput);
-  tagInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && state.activeSession === null) {
-      event.preventDefault();
-      handleStart();
-    }
-  });
 
   startBtn.addEventListener('click', handleStart);
   pauseBtn.addEventListener('click', handlePause);
   resumeBtn.addEventListener('click', handleResume);
   endBtn.addEventListener('click', handleEnd);
+
+  shortcutsButton.addEventListener('click', openShortcuts);
+  closeShortcutsBtn.addEventListener('click', closeShortcuts);
+  shortcutsBackdrop.addEventListener('click', (event) => {
+    if (event.target === shortcutsBackdrop) closeShortcuts();
+  });
 
   statsButton.addEventListener('click', openStats);
   closeStatsBtn.addEventListener('click', closeStats);

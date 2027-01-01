@@ -92,7 +92,23 @@ button:disabled {
   display: flex;
   justify-content: flex-end;
   align-items: center;
+  gap: 8px;
   min-height: 36px;
+}
+
+.help-trigger {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  transition: color var(--transition), border-color var(--transition),
+    background-color var(--transition);
+}
+
+.help-trigger:hover {
+  color: var(--text);
+  border-color: var(--border);
+  background-color: var(--card-bg);
 }
 
 .stats-trigger {
@@ -1172,4 +1188,115 @@ button:disabled {
     opacity: 0;
     pointer-events: none;
   }
+}
+
+/* Keyboard shortcuts reference overlay */
+.shortcuts-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: var(--backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+  z-index: 30;
+}
+
+.shortcuts-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.shortcuts-panel {
+  width: 100%;
+  max-width: 390px;
+  background-color: var(--sheet-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 22px 20px;
+  transform: translateY(8px);
+  transition: transform 160ms ease;
+}
+
+.shortcuts-backdrop.is-open .shortcuts-panel {
+  transform: translateY(0);
+}
+
+.shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.shortcuts-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.shortcuts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.shortcuts-row:last-child {
+  border-bottom: none;
+}
+
+.shortcuts-desc {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.shortcuts-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.shortcuts-plus {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1;
+}
+
+.shortcuts-note {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
