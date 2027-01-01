@@ -1,3 +1,4 @@
+import { normalizeHistoricalTag } from './tags';
 import { computeIntervalsMs, createEmptyState, normalizeTag } from './timer';
 import type {
   ExportPayload,
@@ -248,6 +249,21 @@ export function validateTrackerState(
   };
 }
 
+function normalizeSessionTag(session: Session): Session {
+  const canonical = normalizeHistoricalTag(session.tag);
+  if (canonical === session.tag) return session;
+  return { ...session, tag: canonical };
+}
+
+export function normalizeStateTags(state: TrackerState): TrackerState {
+  return {
+    activeSession: state.activeSession
+      ? normalizeSessionTag(state.activeSession)
+      : null,
+    completedSessions: state.completedSessions.map(normalizeSessionTag),
+  };
+}
+
 export function loadState(
   storage: StorageLike | null = getDefaultStorage(),
 ): TrackerState {
@@ -261,7 +277,7 @@ export function loadState(
     const validated = validateTrackerState(parsed);
     if (!validated.ok) return createEmptyState();
 
-    return validated.state;
+    return normalizeStateTags(validated.state);
   } catch {
     return createEmptyState();
   }
@@ -324,6 +340,8 @@ export function parseImportJson(
   const validated = validateTrackerState(parsed);
   if (!validated.ok) return validated;
 
+  const normalizedIncoming = normalizeStateTags(validated.state);
+
   const existingIds = new Set(existing.completedSessions.map((s) => s.id));
   if (existing.activeSession) {
     existingIds.add(existing.activeSession.id);
@@ -332,7 +350,7 @@ export function parseImportJson(
   let newCompleted = 0;
   let duplicateCompleted = 0;
 
-  for (const session of validated.state.completedSessions) {
+  for (const session of normalizedIncoming.completedSessions) {
     if (existingIds.has(session.id)) {
       duplicateCompleted += 1;
     } else {
@@ -340,17 +358,17 @@ export function parseImportJson(
     }
   }
 
-  const hasIncomingActive = validated.state.activeSession !== null;
+  const hasIncomingActive = normalizedIncoming.activeSession !== null;
   const canImportActive =
     hasIncomingActive &&
     existing.activeSession === null &&
-    !existingIds.has(validated.state.activeSession!.id);
+    !existingIds.has(normalizedIncoming.activeSession!.id);
 
   return {
     ok: true,
     preview: {
-      state: validated.state,
-      totalCompleted: validated.state.completedSessions.length,
+      state: normalizedIncoming,
+      totalCompleted: normalizedIncoming.completedSessions.length,
       newCompleted,
       duplicateCompleted,
       hasIncomingActive,

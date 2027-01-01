@@ -18,6 +18,13 @@ import {
   resolveGlobalShortcut,
 } from './shortcuts';
 import {
+  PREDEFINED_TAGS,
+  getTagSuggestions,
+  moveSuggestionHighlight,
+  resolveExactCanonicalTag,
+  resolveStartableTag,
+} from './tags';
+import {
   STORAGE_KEY,
   buildExportPayload,
   getExportFilename,
@@ -134,6 +141,9 @@ export function mountApp(root: HTMLElement): () => void {
   let cachedColorSessionId: string | null = null;
   let cachedActiveColor = '#1f9d8a';
   let isComposing = false;
+  let suggestionsOpen = false;
+  let currentSuggestions: string[] = [];
+  let highlightedIndex = -1;
   let tickTimer: number | null = null;
   let infoTimeout: number | null = null;
   let voiceMessageTimeout: number | null = null;
@@ -212,6 +222,17 @@ export function mountApp(root: HTMLElement): () => void {
   tagInput.autocapitalize = 'sentences';
   tagInput.spellcheck = false;
   tagInput.maxLength = 100;
+  tagInput.setAttribute('role', 'combobox');
+  tagInput.setAttribute('aria-autocomplete', 'list');
+  tagInput.setAttribute('aria-expanded', 'false');
+  tagInput.setAttribute('aria-controls', 'tag-suggestions-list');
+
+  const suggestionsList = document.createElement('ul');
+  suggestionsList.id = 'tag-suggestions-list';
+  suggestionsList.className = 'tag-suggestions';
+  suggestionsList.setAttribute('role', 'listbox');
+  suggestionsList.setAttribute('aria-label', 'Predefined tags');
+  suggestionsList.hidden = true;
 
   const micBtn = document.createElement('button');
   micBtn.type = 'button';
@@ -229,7 +250,7 @@ export function mountApp(root: HTMLElement): () => void {
   voiceStatus.className = 'voice-status';
   voiceStatus.setAttribute('aria-live', 'polite');
 
-  tagInputWrap.append(tagInput, micBtn);
+  tagInputWrap.append(tagInput, micBtn, suggestionsList);
   tagRow.append(statusIndicator, tagLabel, tagInputWrap, voiceStatus);
 
   const timerDisplay = document.createElement('div');
@@ -592,7 +613,15 @@ export function mountApp(root: HTMLElement): () => void {
     },
     onTranscript(transcript) {
       if (state.activeSession !== null || tagInput.readOnly) return;
-      tagInput.value = applyVoiceTranscript(tagInput.value, transcript);
+      const combined = applyVoiceTranscript(tagInput.value, transcript);
+      const exact = resolveExactCanonicalTag(combined);
+      if (exact) {
+        tagInput.value = exact;
+        closeSuggestions();
+      } else {
+        tagInput.value = combined;
+        refreshSuggestions(true);
+      }
       updateStartButtonState();
       setVoiceMessage('', 'idle');
       focusTagInputAtEnd();
@@ -636,9 +665,138 @@ export function mountApp(root: HTMLElement): () => void {
     }
   }
 
+  function closeSuggestions(): void {
+    suggestionsOpen = false;
+    highlightedIndex = -1;
+    suggestionsList.hidden = true;
+    suggestionsList.replaceChildren();
+    tagInput.setAttribute('aria-expanded', 'false');
+    tagInput.removeAttribute('aria-activedescendant');
+  }
+
+  function renderSuggestions(): void {
+    if (tagInput.readOnly || !suggestionsOpen) {
+      closeSuggestions();
+      return;
+    }
+
+    const trimmed = normalizeTag(tagInput.value);
+    if (currentSuggestions.length === 0) {
+      if (trimmed.length < 2) {
+        closeSuggestions();
+        return;
+      }
+      const empty = document.createElement('li');
+      empty.className = 'tag-suggestion-empty';
+      empty.textContent = 'No matching tag';
+      suggestionsList.replaceChildren(empty);
+      suggestionsList.hidden = false;
+      tagInput.setAttribute('aria-expanded', 'true');
+      tagInput.removeAttribute('aria-activedescendant');
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    currentSuggestions.forEach((tag, idx) => {
+      const li = document.createElement('li');
+      li.id = `tag-option-${idx}`;
+      li.className = 'tag-suggestion-item';
+      li.setAttribute('role', 'option');
+      const isSelected = idx === highlightedIndex;
+      li.setAttribute('aria-selected', String(isSelected));
+      if (isSelected) {
+        li.classList.add('is-highlighted');
+      }
+      li.textContent = tag;
+
+      li.addEventListener('pointerdown', (event) => {
+        // Prevent input blur before applying selection
+        event.preventDefault();
+        selectSuggestion(tag);
+      });
+      li.addEventListener('pointerenter', () => {
+        if (highlightedIndex !== idx) {
+          highlightedIndex = idx;
+          updateHighlightedSuggestion();
+        }
+      });
+
+      frag.appendChild(li);
+    });
+
+    suggestionsList.replaceChildren(frag);
+    suggestionsList.hidden = false;
+    tagInput.setAttribute('aria-expanded', 'true');
+    if (highlightedIndex >= 0 && highlightedIndex < currentSuggestions.length) {
+      tagInput.setAttribute('aria-activedescendant', `tag-option-${highlightedIndex}`);
+    } else {
+      tagInput.removeAttribute('aria-activedescendant');
+    }
+  }
+
+  function updateHighlightedSuggestion(): void {
+    const items = suggestionsList.querySelectorAll<HTMLLIElement>('.tag-suggestion-item');
+    items.forEach((item, idx) => {
+      const isSelected = idx === highlightedIndex;
+      item.setAttribute('aria-selected', String(isSelected));
+      item.classList.toggle('is-highlighted', isSelected);
+      if (isSelected && typeof item.scrollIntoView === 'function') {
+        item.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    if (highlightedIndex >= 0 && highlightedIndex < currentSuggestions.length) {
+      tagInput.setAttribute('aria-activedescendant', `tag-option-${highlightedIndex}`);
+    } else {
+      tagInput.removeAttribute('aria-activedescendant');
+    }
+    updateStartButtonState();
+  }
+
+  function refreshSuggestions(openIfQuery: boolean, showAllIfEmpty = false): void {
+    if (tagInput.readOnly) {
+      currentSuggestions = [];
+      closeSuggestions();
+      return;
+    }
+
+    const trimmed = normalizeTag(tagInput.value);
+    if (!trimmed) {
+      if (showAllIfEmpty) {
+        currentSuggestions = [...PREDEFINED_TAGS];
+        highlightedIndex = 0;
+        suggestionsOpen = true;
+        renderSuggestions();
+      } else {
+        currentSuggestions = [];
+        closeSuggestions();
+      }
+      return;
+    }
+
+    currentSuggestions = getTagSuggestions(tagInput.value);
+    highlightedIndex = -1;
+    suggestionsOpen = openIfQuery;
+    renderSuggestions();
+  }
+
+  function selectSuggestion(canonicalTag: string): void {
+    tagInput.value = canonicalTag;
+    currentSuggestions = [canonicalTag];
+    closeSuggestions();
+    updateStartButtonState();
+    focusTagInputAtEnd();
+  }
+
+  function getActiveStartableTag(): string | null {
+    const suggestions =
+      currentSuggestions.length > 0
+        ? currentSuggestions
+        : getTagSuggestions(tagInput.value);
+    return resolveStartableTag(tagInput.value, suggestions, highlightedIndex);
+  }
+
   function updateStartButtonState(): void {
-    const hasTag = normalizeTag(tagInput.value).length > 0;
-    startBtn.disabled = !hasTag;
+    startBtn.disabled = getActiveStartableTag() === null;
   }
 
   function getActiveTagColor(): string {
@@ -725,7 +883,7 @@ export function mountApp(root: HTMLElement): () => void {
         isStatsOpen,
         isShortcutsOpen,
         hasActiveSession: state.activeSession !== null,
-        hasValidTag: normalizeTag(tagInput.value).length > 0,
+        hasValidTag: getActiveStartableTag() !== null,
         isTagInputTarget: false,
         isTagInputReadOnly: false,
       });
@@ -808,6 +966,7 @@ export function mountApp(root: HTMLElement): () => void {
       } else if (status === 'running') {
         voiceController.stop();
         setVoiceMessage('', 'idle');
+        closeSuggestions();
         statusText.textContent = 'Running';
         tagInput.value = state.activeSession?.tag ?? '';
         tagInput.readOnly = true;
@@ -816,6 +975,7 @@ export function mountApp(root: HTMLElement): () => void {
       } else {
         voiceController.stop();
         setVoiceMessage('', 'idle');
+        closeSuggestions();
         statusText.textContent = 'Paused';
         tagInput.value = state.activeSession?.tag ?? '';
         tagInput.readOnly = true;
@@ -1055,6 +1215,7 @@ export function mountApp(root: HTMLElement): () => void {
 
   function openStats(): void {
     voiceController.stop();
+    closeSuggestions();
     isStatsOpen = true;
     anchorMs = Date.now();
     lastStatsKey = '';
@@ -1106,11 +1267,13 @@ export function mountApp(root: HTMLElement): () => void {
 
   function handleStart(): void {
     if (state.activeSession !== null) return;
+    const tag = getActiveStartableTag();
+    if (!tag) return;
+
     voiceController.stop();
     setVoiceMessage('', 'idle');
-    applyAutoCapitalization();
-    const tag = normalizeTag(tagInput.value);
-    if (!tag) return;
+    closeSuggestions();
+    tagInput.value = tag;
 
     const now = Date.now();
     state = startSession(state, tag, now);
@@ -1149,6 +1312,8 @@ export function mountApp(root: HTMLElement): () => void {
     state = endSession(state, now);
     saveState(state);
     tagInput.value = '';
+    currentSuggestions = [];
+    closeSuggestions();
     lastRenderedClock = '';
     lastStatsKey = '';
     pipController.close();
@@ -1258,6 +1423,7 @@ export function mountApp(root: HTMLElement): () => void {
 
   function openShortcuts(): void {
     voiceController.stop();
+    closeSuggestions();
     isShortcutsOpen = true;
     shortcutsBackdrop.classList.add('is-open');
     shortcutsBackdrop.setAttribute('aria-hidden', 'false');
@@ -1287,6 +1453,7 @@ export function mountApp(root: HTMLElement): () => void {
 
       switch (escapeAction) {
         case 'blur-tag':
+          closeSuggestions();
           tagInput.blur();
           break;
         case 'close-shortcuts':
@@ -1300,6 +1467,55 @@ export function mountApp(root: HTMLElement): () => void {
           break;
       }
       return;
+    }
+
+    // Autocomplete keyboard navigation while tag input is focused and editable
+    if (
+      event.target === tagInput &&
+      !tagInput.readOnly &&
+      !isStatsOpen &&
+      !isShortcutsOpen &&
+      !event.isComposing &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (!suggestionsOpen) {
+          refreshSuggestions(true, true);
+          if (currentSuggestions.length > 0 && highlightedIndex < 0) {
+            highlightedIndex = moveSuggestionHighlight(
+              highlightedIndex,
+              currentSuggestions.length,
+              1,
+            );
+            updateHighlightedSuggestion();
+          }
+          return;
+        }
+        if (currentSuggestions.length > 0) {
+          highlightedIndex = moveSuggestionHighlight(
+            highlightedIndex,
+            currentSuggestions.length,
+            1,
+          );
+          updateHighlightedSuggestion();
+        }
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        if (!suggestionsOpen || currentSuggestions.length === 0) return;
+        event.preventDefault();
+        highlightedIndex = moveSuggestionHighlight(
+          highlightedIndex,
+          currentSuggestions.length,
+          -1,
+        );
+        updateHighlightedSuggestion();
+        return;
+      }
     }
 
     const isOverlayOpen = isStatsOpen || isShortcutsOpen;
@@ -1321,7 +1537,7 @@ export function mountApp(root: HTMLElement): () => void {
       isStatsOpen,
       isShortcutsOpen,
       hasActiveSession: state.activeSession !== null,
-      hasValidTag: normalizeTag(tagInput.value).length > 0,
+      hasValidTag: getActiveStartableTag() !== null,
       isTagInputTarget: event.target === tagInput,
       isTagInputReadOnly: tagInput.readOnly,
     });
@@ -1371,6 +1587,7 @@ export function mountApp(root: HTMLElement): () => void {
   tagInput.addEventListener('compositionend', () => {
     isComposing = false;
     applyAutoCapitalization();
+    refreshSuggestions(true);
     updateStartButtonState();
   });
   tagInput.addEventListener('input', () => {
@@ -1378,7 +1595,16 @@ export function mountApp(root: HTMLElement): () => void {
       setVoiceMessage('', 'idle');
     }
     applyAutoCapitalization();
+    refreshSuggestions(true);
     updateStartButtonState();
+  });
+  tagInput.addEventListener('blur', () => {
+    closeSuggestions();
+  });
+  tagInput.addEventListener('focus', () => {
+    if (!tagInput.readOnly && normalizeTag(tagInput.value).length > 0) {
+      refreshSuggestions(true);
+    }
   });
   micBtn.addEventListener('click', toggleVoiceInput);
 
