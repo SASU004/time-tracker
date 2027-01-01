@@ -16,6 +16,21 @@ export function tagKey(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
+/**
+ * Capitalizes only the first non-whitespace character if it is a letter,
+ * preserving the rest of the input and string length for cursor stability.
+ */
+export function capitalizeFirstLetter(value: string): string {
+  const index = value.search(/\S/);
+  if (index === -1) return value;
+
+  const char = value[index]!;
+  const upper = char.toUpperCase();
+  if (upper === char || upper.length !== char.length) return value;
+
+  return value.slice(0, index) + upper + value.slice(index + 1);
+}
+
 export function createEmptyState(): TrackerState {
   return {
     activeSession: null,

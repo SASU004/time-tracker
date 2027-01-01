@@ -1,4 +1,16 @@
-import { aggregatePeriod, formatDuration } from './aggregation';
+import {
+  aggregatePeriod,
+  buildBucketChartData,
+  buildHistoryGroups,
+  canNavigateForward,
+  computeAllTimeTotalMs,
+  formatMetricParts,
+  formatPeriodLabel,
+  getPeriodRange,
+  shiftPeriodAnchor,
+} from './aggregation';
+import { renderBarChart, renderDonutChart } from './charts';
+import { assignTagColors } from './colors';
 import {
   STORAGE_KEY,
   buildExportPayload,
@@ -10,6 +22,7 @@ import {
   type ImportPreview,
 } from './storage';
 import {
+  capitalizeFirstLetter,
   endSession,
   formatStopwatch,
   getElapsedMs,
@@ -19,21 +32,25 @@ import {
   resumeSession,
   startSession,
 } from './timer';
-import type { Period, TimerStatus, TrackerState } from './types';
+import type { ChartData, Period, TimerStatus, TrackerState } from './types';
 
 const APP_TITLE = 'Time Tracker';
 const TICK_INTERVAL_MS = 250;
 
+const PERIODS: readonly Period[] = ['day', 'week', 'month', 'year'];
+
 const PERIOD_LABELS: Record<Period, string> = {
-  today: 'Today',
-  week: 'This week',
-  month: 'This month',
+  day: 'Day',
+  week: 'Week',
+  month: 'Month',
+  year: 'Year',
 };
 
 const PERIOD_EMPTY_TEXT: Record<Period, string> = {
-  today: 'No time tracked today.',
-  week: 'No time tracked this week.',
-  month: 'No time tracked this month.',
+  day: 'No sessions recorded on this day.',
+  week: 'No sessions recorded this week.',
+  month: 'No sessions recorded this month.',
+  year: 'No sessions recorded this year.',
 };
 
 type ImportNoticeState =
@@ -70,32 +87,54 @@ function createStrokeIcon(pathData: string, viewBox = '0 0 16 16'): SVGSVGElemen
   return svg;
 }
 
+function renderMetricValue(el: HTMLElement, ms: number): void {
+  const parts = formatMetricParts(ms);
+  const frag = document.createDocumentFragment();
+  parts.forEach((part, index) => {
+    if (index > 0) {
+      frag.appendChild(document.createTextNode(' '));
+    }
+    const num = document.createElement('span');
+    num.className = 'metric-num';
+    num.textContent = part.value;
+
+    const unit = document.createElement('span');
+    unit.className = 'metric-unit';
+    unit.textContent = part.unit;
+
+    frag.append(num, unit);
+  });
+  el.replaceChildren(frag);
+}
+
 export function mountApp(root: HTMLElement): () => void {
   let state: TrackerState = loadState();
-  let selectedPeriod: Period = 'today';
+  let selectedPeriod: Period = 'day';
+  let anchorMs = Date.now();
   let isStatsOpen = false;
   let importNotice: ImportNoticeState = { kind: 'none' };
   let lastRenderedClock = '';
   let lastRenderedStatus: TimerStatus | null = null;
-  let lastStatsMinuteKey = '';
+  let lastStatsKey = '';
+  let lastChartData: ChartData | null = null;
+  let lastChartWidth = 0;
+  let isComposing = false;
   let tickTimer: number | null = null;
   let infoTimeout: number | null = null;
 
-  // Build static shell
+  // Build main shell
   const shell = document.createElement('div');
   shell.className = 'app-shell';
   shell.dataset.status = 'idle';
 
-  // Top bar (only the subtle Statistics button)
+  // Top bar (only the subtle Statistics trigger)
   const topBar = document.createElement('header');
   topBar.className = 'top-bar';
 
   const statsButton = document.createElement('button');
   statsButton.type = 'button';
   statsButton.className = 'stats-trigger';
-  statsButton.appendChild(
-    createStrokeIcon('M3 13V8M8 13V3M13 13V6'),
-  );
+  statsButton.appendChild(createStrokeIcon('M3 13V8M8 13V3M13 13V6'));
   const statsBtnLabel = document.createElement('span');
   statsBtnLabel.textContent = 'Statistics';
   statsButton.appendChild(statsBtnLabel);
@@ -128,6 +167,7 @@ export function mountApp(root: HTMLElement): () => void {
   tagInput.type = 'text';
   tagInput.placeholder = 'What are you working on?';
   tagInput.autocomplete = 'off';
+  tagInput.autocapitalize = 'sentences';
   tagInput.spellcheck = false;
   tagInput.maxLength = 100;
 
@@ -176,7 +216,7 @@ export function mountApp(root: HTMLElement): () => void {
 
   stage.append(tagRow, timerDisplay, controls);
 
-  // Statistics overlay panel
+  // Statistics sheet / overlay panel
   const statsBackdrop = document.createElement('div');
   statsBackdrop.className = 'stats-backdrop';
   statsBackdrop.setAttribute('aria-hidden', 'true');
@@ -185,31 +225,35 @@ export function mountApp(root: HTMLElement): () => void {
   statsPanel.className = 'stats-panel';
   statsPanel.setAttribute('role', 'dialog');
   statsPanel.setAttribute('aria-modal', 'true');
-  statsPanel.setAttribute('aria-labelledby', 'stats-dialog-title');
+  statsPanel.setAttribute('aria-label', 'Statistics');
 
-  const statsHeader = document.createElement('div');
-  statsHeader.className = 'stats-header';
+  // Subtle top handle + close button bar
+  const sheetChrome = document.createElement('div');
+  sheetChrome.className = 'sheet-chrome';
 
-  const statsTitle = document.createElement('h2');
-  statsTitle.id = 'stats-dialog-title';
-  statsTitle.className = 'stats-title';
-  statsTitle.textContent = 'Statistics';
+  const dragHandle = document.createElement('div');
+  dragHandle.className = 'sheet-handle';
+  dragHandle.setAttribute('aria-hidden', 'true');
 
   const closeStatsBtn = document.createElement('button');
   closeStatsBtn.type = 'button';
-  closeStatsBtn.className = 'icon-btn';
+  closeStatsBtn.className = 'icon-btn sheet-close-btn';
   closeStatsBtn.setAttribute('aria-label', 'Close statistics');
   closeStatsBtn.appendChild(createStrokeIcon('M4 4l8 8M12 4l-8 8'));
 
-  statsHeader.append(statsTitle, closeStatsBtn);
+  sheetChrome.append(dragHandle, closeStatsBtn);
 
-  const tabsBar = document.createElement('div');
-  tabsBar.className = 'period-tabs';
-  tabsBar.setAttribute('role', 'tablist');
-  tabsBar.setAttribute('aria-label', 'Statistics period');
+  // Sticky top controls: segmented period tabs + date nav
+  const statsTop = document.createElement('div');
+  statsTop.className = 'stats-top';
+
+  const segmented = document.createElement('div');
+  segmented.className = 'period-segmented';
+  segmented.setAttribute('role', 'tablist');
+  segmented.setAttribute('aria-label', 'Statistics period');
 
   const tabButtons = new Map<Period, HTMLButtonElement>();
-  (['today', 'week', 'month'] as Period[]).forEach((period) => {
+  PERIODS.forEach((period, idx) => {
     const tab = document.createElement('button');
     tab.type = 'button';
     tab.className = 'period-tab';
@@ -217,27 +261,91 @@ export function mountApp(root: HTMLElement): () => void {
     tab.dataset.period = period;
     tab.textContent = PERIOD_LABELS[period];
     tab.addEventListener('click', () => {
+      if (selectedPeriod === period) return;
       selectedPeriod = period;
-      lastStatsMinuteKey = '';
-      renderStats();
+      const now = Date.now();
+      const range = getPeriodRange(period, anchorMs);
+      const nowRange = getPeriodRange(period, now);
+      if (range.start > nowRange.start) {
+        anchorMs = now;
+      }
+      lastStatsKey = '';
+      updateTabDividers();
+      renderStats(now);
     });
     tabButtons.set(period, tab);
-    tabsBar.appendChild(tab);
+    segmented.appendChild(tab);
+    if (idx < PERIODS.length - 1) {
+      const div = document.createElement('span');
+      div.className = 'period-divider';
+      div.dataset.after = period;
+      div.setAttribute('aria-hidden', 'true');
+      segmented.appendChild(div);
+    }
   });
 
-  const statsSummary = document.createElement('div');
-  statsSummary.className = 'stats-summary';
-  const summaryLabel = document.createElement('span');
-  summaryLabel.className = 'stats-summary-label';
-  summaryLabel.textContent = 'Total';
-  const summaryTotal = document.createElement('span');
-  summaryTotal.className = 'stats-summary-total';
-  summaryTotal.textContent = '0m';
-  statsSummary.append(summaryLabel, summaryTotal);
+  const dateNav = document.createElement('div');
+  dateNav.className = 'date-nav';
 
-  const statsListWrap = document.createElement('div');
-  statsListWrap.className = 'stats-list-wrap';
+  const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
+  prevBtn.className = 'nav-arrow';
+  prevBtn.setAttribute('aria-label', 'Previous period');
+  prevBtn.appendChild(createSvgIcon('M10.5 3.5L5.5 8l5 4.5V3.5z'));
 
+  const dateLabel = document.createElement('span');
+  dateLabel.className = 'date-label';
+
+  const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
+  nextBtn.className = 'nav-arrow';
+  nextBtn.setAttribute('aria-label', 'Next period');
+  nextBtn.appendChild(createSvgIcon('M5.5 3.5L10.5 8l-5 4.5V3.5z'));
+
+  dateNav.append(prevBtn, dateLabel, nextBtn);
+  statsTop.append(segmented, dateNav);
+
+  // Scrollable content body
+  const statsScroll = document.createElement('div');
+  statsScroll.className = 'stats-scroll';
+
+  // Summary metrics
+  const metricsRow = document.createElement('div');
+  metricsRow.className = 'metrics-row';
+
+  const allTimeCol = document.createElement('div');
+  allTimeCol.className = 'metric-col';
+  const allTimeLabel = document.createElement('span');
+  allTimeLabel.className = 'metric-label';
+  allTimeLabel.textContent = 'Total duration';
+  const allTimeValue = document.createElement('div');
+  allTimeValue.className = 'metric-value';
+  allTimeCol.append(allTimeLabel, allTimeValue);
+
+  const periodCol = document.createElement('div');
+  periodCol.className = 'metric-col';
+  const periodLabel = document.createElement('span');
+  periodLabel.className = 'metric-label';
+  periodLabel.textContent = 'Duration';
+  const periodValue = document.createElement('div');
+  periodValue.className = 'metric-value';
+  periodCol.append(periodLabel, periodValue);
+
+  metricsRow.append(allTimeCol, periodCol);
+
+  // Donut chart mount
+  const donutContainer = document.createElement('div');
+  donutContainer.className = 'donut-host';
+
+  // Activity bar chart mount
+  const barChartContainer = document.createElement('div');
+  barChartContainer.className = 'bar-chart-host';
+
+  // Session history mount
+  const historyContainer = document.createElement('div');
+  historyContainer.className = 'history-host';
+
+  // Backup / Import footer inside scroll area at the bottom (clean separation)
   const statsFooter = document.createElement('div');
   statsFooter.className = 'stats-footer';
 
@@ -245,9 +353,6 @@ export function mountApp(root: HTMLElement): () => void {
 
   const backupActions = document.createElement('div');
   backupActions.className = 'backup-actions';
-
-  const backupButtons = document.createElement('div');
-  backupButtons.className = 'backup-buttons';
 
   const exportBtn = document.createElement('button');
   exportBtn.type = 'button';
@@ -265,21 +370,32 @@ export function mountApp(root: HTMLElement): () => void {
   fileInput.className = 'file-input-hidden';
   fileInput.tabIndex = -1;
 
-  backupButtons.append(exportBtn, importBtn, fileInput);
-  backupActions.appendChild(backupButtons);
+  backupActions.append(exportBtn, importBtn, fileInput);
   statsFooter.append(importNoticeContainer, backupActions);
 
-  statsPanel.append(
-    statsHeader,
-    tabsBar,
-    statsSummary,
-    statsListWrap,
+  statsScroll.append(
+    metricsRow,
+    donutContainer,
+    barChartContainer,
+    historyContainer,
     statsFooter,
   );
+
+  statsPanel.append(sheetChrome, statsTop, statsScroll);
   statsBackdrop.appendChild(statsPanel);
 
   shell.append(topBar, stage, statsBackdrop);
   root.replaceChildren(shell);
+
+  function updateTabDividers(): void {
+    const activeIdx = PERIODS.indexOf(selectedPeriod);
+    segmented.querySelectorAll<HTMLElement>('.period-divider').forEach((div) => {
+      const afterPeriod = div.dataset.after as Period;
+      const idx = PERIODS.indexOf(afterPeriod);
+      const hide = idx === activeIdx || idx + 1 === activeIdx;
+      div.style.opacity = hide ? '0' : '1';
+    });
+  }
 
   function clearInfoTimeout(): void {
     if (infoTimeout !== null) {
@@ -298,6 +414,20 @@ export function mountApp(root: HTMLElement): () => void {
         renderImportNotice();
       }
     }, 3500);
+  }
+
+  function applyAutoCapitalization(): void {
+    if (tagInput.readOnly || isComposing) return;
+    const raw = tagInput.value;
+    const next = capitalizeFirstLetter(raw);
+    if (next === raw) return;
+
+    const start = tagInput.selectionStart;
+    const end = tagInput.selectionEnd;
+    tagInput.value = next;
+    if (start !== null && end !== null) {
+      tagInput.setSelectionRange(start, end);
+    }
   }
 
   function updateStartButtonState(): void {
@@ -408,17 +538,12 @@ export function mountApp(root: HTMLElement): () => void {
       mergeBtn.className = 'action-link';
       mergeBtn.textContent = 'Merge';
       mergeBtn.addEventListener('click', () => {
-        const next = mergeStates(state, preview.state);
-        state = next;
+        state = mergeStates(state, preview.state);
         saveState(state);
         if (!state.activeSession && lastRenderedStatus !== 'idle') {
           tagInput.value = '';
         }
-        lastRenderedStatus = null;
-        lastRenderedClock = '';
-        lastStatsMinuteKey = '';
-        renderMainControls();
-        renderStats();
+        invalidateAndRender();
         showInfo('Backup merged.');
       });
 
@@ -437,11 +562,7 @@ export function mountApp(root: HTMLElement): () => void {
         if (!state.activeSession) {
           tagInput.value = '';
         }
-        lastRenderedStatus = null;
-        lastRenderedClock = '';
-        lastStatsMinuteKey = '';
-        renderMainControls();
-        renderStats();
+        invalidateAndRender();
         showInfo('History replaced.');
       });
 
@@ -461,58 +582,148 @@ export function mountApp(root: HTMLElement): () => void {
     importNoticeContainer.replaceChildren(box);
   }
 
-  function renderStats(now: number = Date.now()): void {
-    tabButtons.forEach((button, period) => {
-      button.setAttribute('aria-selected', String(period === selectedPeriod));
-    });
-
-    const stats = aggregatePeriod(state, selectedPeriod, now);
-    const minuteKey = `${selectedPeriod}:${Math.floor(stats.totalMs / 60_000)}:${stats.tags
-      .map((t) => `${t.key}=${Math.floor(t.totalMs / 60_000)}:${t.totalMs > 0 ? 1 : 0}`)
-      .join(',')}`;
-
-    if (minuteKey === lastStatsMinuteKey) return;
-    lastStatsMinuteKey = minuteKey;
-
-    summaryTotal.textContent = formatDuration(stats.totalMs);
-
-    if (stats.tags.length === 0) {
+  function renderHistory(
+    groups: ReturnType<typeof buildHistoryGroups>,
+  ): void {
+    if (groups.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'stats-empty';
+      empty.className = 'history-empty';
       empty.textContent = PERIOD_EMPTY_TEXT[selectedPeriod];
-      statsListWrap.replaceChildren(empty);
+      historyContainer.replaceChildren(empty);
       return;
     }
 
-    const list = document.createElement('ul');
-    list.className = 'stats-list';
+    const frag = document.createDocumentFragment();
+    for (const group of groups) {
+      const section = document.createElement('div');
+      section.className = 'history-group';
 
-    for (const item of stats.tags) {
-      const row = document.createElement('li');
-      row.className = 'stats-row';
+      const heading = document.createElement('h3');
+      heading.className = 'history-date';
+      heading.textContent = group.dateLabel;
 
-      const tagEl = document.createElement('span');
-      tagEl.className = 'stats-tag';
-      tagEl.textContent = item.tag;
-      tagEl.title = item.tag;
+      const card = document.createElement('div');
+      card.className = 'history-card';
 
-      const timeEl = document.createElement('span');
-      timeEl.className = 'stats-time';
-      timeEl.textContent = formatDuration(item.totalMs);
+      for (const entry of group.entries) {
+        const row = document.createElement('div');
+        row.className = 'history-entry';
+        row.dataset.sessionId = entry.id;
 
-      row.append(tagEl, timeEl);
-      list.appendChild(row);
+        const topLine = document.createElement('div');
+        topLine.className = 'history-entry-top';
+
+        const tagWrap = document.createElement('span');
+        tagWrap.className = 'history-tag-wrap';
+
+        const dot = document.createElement('span');
+        dot.className = 'history-dot';
+        dot.style.backgroundColor = entry.color;
+
+        const tagEl = document.createElement('span');
+        tagEl.className = 'history-tag';
+        tagEl.textContent = entry.tag;
+        tagEl.title = entry.tag;
+
+        tagWrap.append(dot, tagEl);
+
+        const durationEl = document.createElement('span');
+        durationEl.className = 'history-duration';
+        durationEl.textContent = formatStopwatch(entry.durationMs);
+
+        topLine.append(tagWrap, durationEl);
+
+        const rangeEl = document.createElement('div');
+        rangeEl.className = 'history-time-range';
+        rangeEl.textContent = entry.isActive
+          ? `${entry.timeRangeLabel}${entry.isRunning ? '' : ' (Paused)'}`
+          : entry.timeRangeLabel;
+
+        row.append(topLine, rangeEl);
+        card.appendChild(row);
+      }
+
+      section.append(heading, card);
+      frag.appendChild(section);
     }
 
-    statsListWrap.replaceChildren(list);
+    historyContainer.replaceChildren(frag);
+  }
+
+  function renderStats(now: number = Date.now(), force = false): void {
+    tabButtons.forEach((button, period) => {
+      button.setAttribute('aria-selected', String(period === selectedPeriod));
+    });
+    updateTabDividers();
+
+    const canForward = canNavigateForward(selectedPeriod, anchorMs, now);
+    nextBtn.disabled = !canForward;
+    dateLabel.textContent = formatPeriodLabel(selectedPeriod, anchorMs, now);
+
+    const periodRange = getPeriodRange(selectedPeriod, anchorMs);
+    const activeRunning = getSessionStatus(state.activeSession) === 'running';
+    const secondStamp = activeRunning ? Math.floor(now / 1000) : 0;
+    const key = `${selectedPeriod}:${periodRange.start}:${state.completedSessions.length}:${state.activeSession?.id ?? ''}:${state.activeSession?.totalActiveMs ?? 0}:${secondStamp}`;
+
+    if (!force && key === lastStatsKey) return;
+    lastStatsKey = key;
+
+    // For a running session, update the duration text in-place smoothly when only ticks advance
+    const colorMap = assignTagColors(state);
+    const allTimeMs = computeAllTimeTotalMs(state, now);
+    const stats = aggregatePeriod(state, selectedPeriod, anchorMs, now);
+    const chartData = buildBucketChartData(
+      state,
+      selectedPeriod,
+      anchorMs,
+      now,
+      colorMap,
+    );
+    const historyGroups = buildHistoryGroups(
+      state,
+      selectedPeriod,
+      anchorMs,
+      now,
+      colorMap,
+    );
+
+    renderMetricValue(allTimeValue, allTimeMs);
+    renderMetricValue(periodValue, stats.totalMs);
+    renderDonutChart(donutContainer, stats.tags, stats.totalMs, colorMap);
+
+    lastChartData = chartData;
+    lastChartWidth = barChartContainer.clientWidth;
+    renderBarChart(barChartContainer, chartData, lastChartWidth || undefined);
+
+    renderHistory(historyGroups);
+  }
+
+  function invalidateAndRender(): void {
+    lastRenderedStatus = null;
+    lastRenderedClock = '';
+    lastStatsKey = '';
+    const now = Date.now();
+    renderMainControls(now);
+    if (isStatsOpen) renderStats(now, true);
   }
 
   function openStats(): void {
     isStatsOpen = true;
-    lastStatsMinuteKey = '';
+    anchorMs = Date.now();
+    lastStatsKey = '';
     statsBackdrop.classList.add('is-open');
     statsBackdrop.setAttribute('aria-hidden', 'false');
-    renderStats();
+    // Render after the panel becomes measurable for exact SVG bar chart width
+    renderStats(anchorMs, true);
+    requestAnimationFrame(() => {
+      if (isStatsOpen && lastChartData) {
+        const w = barChartContainer.clientWidth;
+        if (w > 0 && w !== lastChartWidth) {
+          lastChartWidth = w;
+          renderBarChart(barChartContainer, lastChartData, w);
+        }
+      }
+    });
     closeStatsBtn.focus();
   }
 
@@ -529,17 +740,35 @@ export function mountApp(root: HTMLElement): () => void {
     statsButton.focus();
   }
 
+  function handleNavigate(delta: number): void {
+    const now = Date.now();
+    if (delta > 0 && !canNavigateForward(selectedPeriod, anchorMs, now)) {
+      return;
+    }
+    anchorMs = shiftPeriodAnchor(selectedPeriod, anchorMs, delta);
+    // Clamp so anchor never slips into a future period
+    if (
+      getPeriodRange(selectedPeriod, anchorMs).start >
+      getPeriodRange(selectedPeriod, now).start
+    ) {
+      anchorMs = now;
+    }
+    lastStatsKey = '';
+    renderStats(now, true);
+  }
+
   function handleStart(): void {
     if (state.activeSession !== null) return;
+    applyAutoCapitalization();
     const tag = normalizeTag(tagInput.value);
     if (!tag) return;
 
     const now = Date.now();
     state = startSession(state, tag, now);
     saveState(state);
-    lastStatsMinuteKey = '';
+    lastStatsKey = '';
     renderMainControls(now);
-    if (isStatsOpen) renderStats(now);
+    if (isStatsOpen) renderStats(now, true);
   }
 
   function handlePause(): void {
@@ -547,9 +776,9 @@ export function mountApp(root: HTMLElement): () => void {
     const now = Date.now();
     state = pauseSession(state, now);
     saveState(state);
-    lastStatsMinuteKey = '';
+    lastStatsKey = '';
     renderMainControls(now);
-    if (isStatsOpen) renderStats(now);
+    if (isStatsOpen) renderStats(now, true);
   }
 
   function handleResume(): void {
@@ -557,9 +786,9 @@ export function mountApp(root: HTMLElement): () => void {
     const now = Date.now();
     state = resumeSession(state, now);
     saveState(state);
-    lastStatsMinuteKey = '';
+    lastStatsKey = '';
     renderMainControls(now);
-    if (isStatsOpen) renderStats(now);
+    if (isStatsOpen) renderStats(now, true);
   }
 
   function handleEnd(): void {
@@ -569,9 +798,9 @@ export function mountApp(root: HTMLElement): () => void {
     saveState(state);
     tagInput.value = '';
     lastRenderedClock = '';
-    lastStatsMinuteKey = '';
+    lastStatsKey = '';
     renderMainControls(now);
-    if (isStatsOpen) renderStats(now);
+    if (isStatsOpen) renderStats(now, true);
     if (window.matchMedia('(pointer: fine)').matches) {
       tagInput.focus();
     }
@@ -609,7 +838,10 @@ export function mountApp(root: HTMLElement): () => void {
       }
       renderImportNotice();
     } catch {
-      importNotice = { kind: 'error', message: 'Could not read the selected file.' };
+      importNotice = {
+        kind: 'error',
+        message: 'Could not read the selected file.',
+      };
       renderImportNotice();
     }
   }
@@ -619,7 +851,26 @@ export function mountApp(root: HTMLElement): () => void {
     if (getSessionStatus(state.activeSession) === 'running') {
       renderClockAndTitle(now);
       if (isStatsOpen) {
-        renderStats(now);
+        // Update live history duration every second; re-render charts when minute rolls over
+        const activeId = state.activeSession?.id;
+        if (activeId) {
+          const durEl = historyContainer.querySelector<HTMLElement>(
+            `.history-entry[data-session-id="${CSS.escape(activeId)}"] .history-duration`,
+          );
+          if (durEl) {
+            durEl.textContent = formatStopwatch(
+              getElapsedMs(state.activeSession, now),
+            );
+          }
+        }
+        const elapsedMinute = Math.floor(
+          getElapsedMs(state.activeSession, now) / 60_000,
+        );
+        const currentMinuteKey = `${Math.floor(now / 60_000)}:${elapsedMinute}`;
+        if (!lastStatsKey.endsWith(`|m:${currentMinuteKey}`)) {
+          renderStats(now, true);
+          lastStatsKey = `${lastStatsKey}|m:${currentMinuteKey}`;
+        }
       }
     }
   }
@@ -630,19 +881,15 @@ export function mountApp(root: HTMLElement): () => void {
     if (!state.activeSession && lastRenderedStatus !== 'idle') {
       tagInput.value = '';
     }
-    lastRenderedStatus = null;
-    lastRenderedClock = '';
-    lastStatsMinuteKey = '';
-    renderMainControls();
-    if (isStatsOpen) renderStats();
+    invalidateAndRender();
   }
 
   function handleVisibilityOrFocus(): void {
     const now = Date.now();
     renderClockAndTitle(now);
     if (isStatsOpen) {
-      lastStatsMinuteKey = '';
-      renderStats(now);
+      lastStatsKey = '';
+      renderStats(now, true);
     }
   }
 
@@ -653,8 +900,33 @@ export function mountApp(root: HTMLElement): () => void {
     }
   }
 
+  // Responsive ResizeObserver for bar chart
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      if (!isStatsOpen || !lastChartData) return;
+      const w = barChartContainer.clientWidth;
+      if (w > 0 && Math.abs(w - lastChartWidth) >= 2) {
+        lastChartWidth = w;
+        renderBarChart(barChartContainer, lastChartData, w);
+      }
+    });
+    resizeObserver.observe(barChartContainer);
+  }
+
   // Event listeners
-  tagInput.addEventListener('input', updateStartButtonState);
+  tagInput.addEventListener('compositionstart', () => {
+    isComposing = true;
+  });
+  tagInput.addEventListener('compositionend', () => {
+    isComposing = false;
+    applyAutoCapitalization();
+    updateStartButtonState();
+  });
+  tagInput.addEventListener('input', () => {
+    applyAutoCapitalization();
+    updateStartButtonState();
+  });
   tagInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && state.activeSession === null) {
       event.preventDefault();
@@ -672,6 +944,9 @@ export function mountApp(root: HTMLElement): () => void {
   statsBackdrop.addEventListener('click', (event) => {
     if (event.target === statsBackdrop) closeStats();
   });
+
+  prevBtn.addEventListener('click', () => handleNavigate(-1));
+  nextBtn.addEventListener('click', () => handleNavigate(1));
 
   exportBtn.addEventListener('click', handleExport);
   importBtn.addEventListener('click', () => fileInput.click());
@@ -697,6 +972,7 @@ export function mountApp(root: HTMLElement): () => void {
       window.clearInterval(tickTimer);
     }
     clearInfoTimeout();
+    resizeObserver?.disconnect();
     window.removeEventListener('storage', handleStorageEvent);
     window.removeEventListener('focus', handleVisibilityOrFocus);
     window.removeEventListener('pageshow', handleVisibilityOrFocus);
@@ -704,4 +980,3 @@ export function mountApp(root: HTMLElement): () => void {
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
   };
 }
-

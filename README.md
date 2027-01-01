@@ -4,9 +4,9 @@ A minimalist, offline-first stopwatch with a memory. Built with vanilla TypeScri
 
 ## Features
 
-- **Focused stopwatch**: Enter a tag, start the timer, pause, resume, and end. Only one session runs at a time, and the tag stays locked until the session ends.
+- **Focused stopwatch**: Enter a tag (with automatic first-letter capitalization), start the timer, pause, resume, and end. Only one session runs at a time, and the tag stays locked until the session ends.
 - **Timestamp-accurate tracking**: Uses `Date.now()` intervals as the source of truth (`setInterval` only refreshes the display), so time stays accurate across background tabs, sleep, page reloads, and browser restarts.
-- **Automatic statistics**: View totals for **Today**, **This week** (starting Monday), and **This month** (calendar month), including the currently running session and excluding paused time. Handles midnight crossings, local timezones, DST transitions, and case/whitespace-insensitive tag grouping.
+- **Statistics dashboard**: Explore **Day**, **Week** (Monday start), **Month**, and **Year** views with date navigation (future periods disabled), all-time and period duration summaries, a consistent-color donut chart, a stacked SVG activity bar chart with an active-bucket average line and tooltips, and grouped session history cards. Handles active sessions, paused-time exclusion, midnight/year crossings, local timezones, DST transitions, and case/whitespace-insensitive tag grouping.
 - **Local persistence & backup**: Saves all history and active session state in `localStorage`, with JSON export and validated import (preview + merge or replace — never silently overwrites existing data).
 - **Offline-ready**: Self-contained assets with no external requests and a lightweight service worker registered in production builds.
 

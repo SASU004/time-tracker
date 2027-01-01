@@ -27,7 +27,7 @@ export interface TrackerState {
 
 export type TimerStatus = 'idle' | 'running' | 'paused';
 
-export type Period = 'today' | 'week' | 'month';
+export type Period = 'day' | 'week' | 'month' | 'year';
 
 export interface TagAggregate {
   /** Case- and whitespace-insensitive grouping key. */
@@ -50,10 +50,55 @@ export interface PeriodStats {
   tags: TagAggregate[];
 }
 
+export interface BucketSegment {
+  key: string;
+  tag: string;
+  color: string;
+  ms: number;
+}
+
+export interface ChartBucket {
+  index: number;
+  label: string;
+  fullLabel: string;
+  start: number;
+  end: number;
+  totalMs: number;
+  segments: BucketSegment[];
+}
+
+export interface ChartData {
+  period: Period;
+  buckets: ChartBucket[];
+  totalMs: number;
+  maxBucketMs: number;
+  activeBucketCount: number;
+  averageActiveMs: number;
+}
+
+export interface HistoryEntry {
+  id: string;
+  key: string;
+  tag: string;
+  color: string;
+  startedAt: number;
+  endedAt: number | null;
+  isActive: boolean;
+  isRunning: boolean;
+  durationMs: number;
+  timeRangeLabel: string;
+}
+
+export interface HistoryDateGroup {
+  dateKey: string;
+  dateLabel: string;
+  sortKey: number;
+  entries: HistoryEntry[];
+}
+
 export interface ExportPayload {
   version: 1;
   exportedAt: string;
   activeSession: Session | null;
   completedSessions: Session[];
 }
-

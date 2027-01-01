@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  capitalizeFirstLetter,
   createEmptyState,
   endSession,
   formatStopwatch,
@@ -152,6 +153,23 @@ describe('formatStopwatch', () => {
     expect(formatStopwatch(MIN + 5 * SEC)).toBe('00:01:05');
     expect(formatStopwatch(3 * HOUR + 24 * MIN + 7 * SEC)).toBe('03:24:07');
     expect(formatStopwatch(125 * HOUR + 5 * MIN + 9 * SEC)).toBe('125:05:09');
+  });
+});
+
+describe('capitalizeFirstLetter', () => {
+  it('capitalizes only the first non-whitespace letter without Title Casing', () => {
+    expect(capitalizeFirstLetter('')).toBe('');
+    expect(capitalizeFirstLetter('gate')).toBe('Gate');
+    expect(capitalizeFirstLetter('coding')).toBe('Coding');
+    expect(capitalizeFirstLetter('research')).toBe('Research');
+    expect(capitalizeFirstLetter('competitive programming')).toBe(
+      'Competitive programming',
+    );
+    expect(capitalizeFirstLetter('cP')).toBe('CP');
+    expect(capitalizeFirstLetter('GATE')).toBe('GATE');
+    expect(capitalizeFirstLetter('  gate')).toBe('  Gate');
+    expect(capitalizeFirstLetter('123abc')).toBe('123abc');
+    expect(capitalizeFirstLetter('   ')).toBe('   ');
   });
 });
 
