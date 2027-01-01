@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   SHORTCUT_REFERENCE,
   isInteractiveTarget,
+  resolveEscapeAction,
   resolveGlobalShortcut,
   type ShortcutContext,
 } from '../src/shortcuts';
-import type { KeyEventLike } from '../src/voice';
+import { shouldTriggerFocusShortcut, type KeyEventLike } from '../src/voice';
 
 function makeEvent(overrides: Partial<KeyEventLike> = {}): KeyEventLike {
   return {
@@ -314,5 +315,106 @@ describe('resolveGlobalShortcut', () => {
       'Ctrl+Shift+D',
       'Esc',
     ]);
+  });
+});
+
+describe('resolveEscapeAction', () => {
+  it('follows strict priority: blur tag input -> close overlay -> stop voice -> no-op', () => {
+    // 1. Tag input focused takes priority over overlays and voice
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: true,
+        isShortcutsOpen: true,
+        isStatsOpen: true,
+        isVoiceListening: true,
+      }),
+    ).toBe('blur-tag');
+
+    // 2. Overlays close next (shortcuts reference before statistics)
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: false,
+        isShortcutsOpen: true,
+        isStatsOpen: true,
+        isVoiceListening: true,
+      }),
+    ).toBe('close-shortcuts');
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: false,
+        isShortcutsOpen: false,
+        isStatsOpen: true,
+        isVoiceListening: true,
+      }),
+    ).toBe('close-stats');
+
+    // 3. Stop active voice recognition
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: false,
+        isShortcutsOpen: false,
+        isStatsOpen: false,
+        isVoiceListening: true,
+      }),
+    ).toBe('stop-voice');
+
+    // 4. Otherwise do nothing
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: false,
+        isShortcutsOpen: false,
+        isStatsOpen: false,
+        isVoiceListening: false,
+      }),
+    ).toBeNull();
+  });
+
+  it('supports the / -> Escape -> S navigation sequence without losing text or triggering shortcuts while focused', () => {
+    const bodyTarget = { tagName: 'BODY' } as unknown as EventTarget;
+    const inputTarget = { tagName: 'INPUT' } as unknown as EventTarget;
+
+    // Step 1: Press `/` from body -> focuses tag input
+    expect(
+      shouldTriggerFocusShortcut(
+        makeEvent({ key: '/', target: bodyTarget }),
+        false,
+        false,
+      ),
+    ).toBe(true);
+
+    // While focused in tag input, `S` must NOT open Statistics
+    expect(
+      resolveGlobalShortcut(
+        makeEvent({ key: 's', target: inputTarget }),
+        makeCtx({ isTagInputTarget: true, isTagInputReadOnly: false }),
+      ),
+    ).toBeNull();
+
+    // Step 2: Press `Escape` while tag input is focused -> blurs it
+    expect(
+      resolveEscapeAction({
+        isTagInputFocused: true,
+        isShortcutsOpen: false,
+        isStatsOpen: false,
+        isVoiceListening: false,
+      }),
+    ).toBe('blur-tag');
+
+    // Step 3: After blur (focus back on body), press `S` -> opens Statistics
+    expect(
+      resolveGlobalShortcut(
+        makeEvent({ key: 's', target: bodyTarget }),
+        makeCtx({ isTagInputTarget: false }),
+      ),
+    ).toBe('toggle-stats');
+
+    // Pressing `/` again (with Statistics closed) focuses tag input as before
+    expect(
+      shouldTriggerFocusShortcut(
+        makeEvent({ key: '/', target: bodyTarget }),
+        false,
+        false,
+      ),
+    ).toBe(true);
   });
 });

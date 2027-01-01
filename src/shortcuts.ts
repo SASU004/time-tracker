@@ -100,6 +100,34 @@ export function resolveGlobalShortcut(
   return null;
 }
 
+export type EscapeAction =
+  | 'blur-tag'
+  | 'close-shortcuts'
+  | 'close-stats'
+  | 'stop-voice';
+
+export interface EscapeContext {
+  isTagInputFocused: boolean;
+  isShortcutsOpen: boolean;
+  isStatsOpen: boolean;
+  isVoiceListening: boolean;
+}
+
+/**
+ * Resolves Escape key priority:
+ * 1. Blur the tag input if it is focused.
+ * 2. Close an open overlay (shortcuts reference, then statistics).
+ * 3. Stop active voice recognition.
+ * 4. Otherwise do nothing.
+ */
+export function resolveEscapeAction(ctx: EscapeContext): EscapeAction | null {
+  if (ctx.isTagInputFocused) return 'blur-tag';
+  if (ctx.isShortcutsOpen) return 'close-shortcuts';
+  if (ctx.isStatsOpen) return 'close-stats';
+  if (ctx.isVoiceListening) return 'stop-voice';
+  return null;
+}
+
 export interface ShortcutReferenceItem {
   keys: readonly string[];
   description: string;
@@ -112,5 +140,5 @@ export const SHORTCUT_REFERENCE: readonly ShortcutReferenceItem[] = [
   { keys: ['E'], description: 'End and save session' },
   { keys: ['S'], description: 'Open / Close statistics' },
   { keys: ['Ctrl', 'Shift', 'D'], description: 'Toggle voice input' },
-  { keys: ['Esc'], description: 'Close overlay / Stop voice' },
+  { keys: ['Esc'], description: 'Blur input / Close / Stop voice' },
 ];

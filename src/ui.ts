@@ -11,7 +11,11 @@ import {
 } from './aggregation';
 import { renderBarChart, renderDonutChart } from './charts';
 import { assignTagColors } from './colors';
-import { SHORTCUT_REFERENCE, resolveGlobalShortcut } from './shortcuts';
+import {
+  SHORTCUT_REFERENCE,
+  resolveEscapeAction,
+  resolveGlobalShortcut,
+} from './shortcuts';
 import {
   STORAGE_KEY,
   buildExportPayload,
@@ -1114,15 +1118,30 @@ export function mountApp(root: HTMLElement): () => void {
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      if (isShortcutsOpen) {
-        event.preventDefault();
-        closeShortcuts();
-      } else if (isStatsOpen) {
-        event.preventDefault();
-        closeStats();
-      } else if (voiceController.isListening) {
-        event.preventDefault();
-        voiceController.stop();
+      const escapeAction = resolveEscapeAction({
+        isTagInputFocused:
+          document.activeElement === tagInput || event.target === tagInput,
+        isShortcutsOpen,
+        isStatsOpen,
+        isVoiceListening: voiceController.isListening,
+      });
+
+      if (!escapeAction) return;
+      event.preventDefault();
+
+      switch (escapeAction) {
+        case 'blur-tag':
+          tagInput.blur();
+          break;
+        case 'close-shortcuts':
+          closeShortcuts();
+          break;
+        case 'close-stats':
+          closeStats();
+          break;
+        case 'stop-voice':
+          voiceController.stop();
+          break;
       }
       return;
     }
