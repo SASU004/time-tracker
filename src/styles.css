@@ -138,6 +138,10 @@ button:disabled {
   opacity: 0.85;
 }
 
+.pip-trigger[hidden] {
+  display: none;
+}
+
 /* Centered timer area */
 .timer-stage {
   flex: 1;

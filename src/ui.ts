@@ -10,7 +10,8 @@ import {
   shiftPeriodAnchor,
 } from './aggregation';
 import { renderBarChart, renderDonutChart } from './charts';
-import { assignTagColors } from './colors';
+import { assignTagColors, getTagColor } from './colors';
+import { createPiPController, type PiPSnapshot } from './pip';
 import {
   SHORTCUT_REFERENCE,
   resolveEscapeAction,
@@ -130,6 +131,8 @@ export function mountApp(root: HTMLElement): () => void {
   let lastStatsKey = '';
   let lastChartData: ChartData | null = null;
   let lastChartWidth = 0;
+  let cachedColorSessionId: string | null = null;
+  let cachedActiveColor = '#1f9d8a';
   let isComposing = false;
   let tickTimer: number | null = null;
   let infoTimeout: number | null = null;
@@ -140,9 +143,22 @@ export function mountApp(root: HTMLElement): () => void {
   shell.className = 'app-shell';
   shell.dataset.status = 'idle';
 
-  // Top bar (subtle shortcut help + Statistics triggers)
+  // Top bar (optional PiP trigger + shortcut help + Statistics trigger)
   const topBar = document.createElement('header');
   topBar.className = 'top-bar';
+
+  const pipButton = document.createElement('button');
+  pipButton.type = 'button';
+  pipButton.className = 'stats-trigger pip-trigger';
+  pipButton.setAttribute('aria-label', 'Open floating timer');
+  pipButton.title = 'Open floating timer';
+  pipButton.hidden = true;
+  pipButton.appendChild(
+    createStrokeIcon('M2.5 3.5h11v9h-11v-9zM8 7.5h4.5v3.5H8V7.5z'),
+  );
+  const pipBtnLabel = document.createElement('span');
+  pipBtnLabel.textContent = 'Float';
+  pipButton.appendChild(pipBtnLabel);
 
   const shortcutsButton = document.createElement('button');
   shortcutsButton.type = 'button';
@@ -161,7 +177,7 @@ export function mountApp(root: HTMLElement): () => void {
   const statsBtnLabel = document.createElement('span');
   statsBtnLabel.textContent = 'Statistics';
   statsButton.appendChild(statsBtnLabel);
-  topBar.append(shortcutsButton, statsButton);
+  topBar.append(pipButton, shortcutsButton, statsButton);
 
   // Main centered timer stage
   const stage = document.createElement('main');
@@ -625,6 +641,129 @@ export function mountApp(root: HTMLElement): () => void {
     startBtn.disabled = !hasTag;
   }
 
+  function getActiveTagColor(): string {
+    const active = state.activeSession;
+    if (!active) {
+      cachedColorSessionId = null;
+      cachedActiveColor = '#1f9d8a';
+      return cachedActiveColor;
+    }
+    if (cachedColorSessionId !== active.id) {
+      const colorMap = assignTagColors(state);
+      cachedActiveColor = getTagColor(colorMap, active.tag);
+      cachedColorSessionId = active.id;
+    }
+    return cachedActiveColor;
+  }
+
+  function buildPiPSnapshot(now: number = Date.now()): PiPSnapshot {
+    const status = getSessionStatus(state.activeSession);
+    const clock = formatStopwatch(getElapsedMs(state.activeSession, now));
+    return {
+      clock,
+      status,
+      tag: state.activeSession?.tag ?? '',
+      color: getActiveTagColor(),
+    };
+  }
+
+  function updatePiPButton(): void {
+    pipButton.hidden =
+      !pipController.isSupported ||
+      state.activeSession === null ||
+      pipController.isOpen;
+  }
+
+  function returnToMainWindow(): void {
+    try {
+      window.focus();
+    } catch {
+      // Ignore focus restriction errors.
+    }
+  }
+
+  const pipController = createPiPController({
+    onPause: () => handlePause(),
+    onResume: () => handleResume(),
+    onEnd: () => handleEnd(),
+    onReturnToApp: () => returnToMainWindow(),
+    onKeydown: (event) => {
+      // Handle Escape inside PiP without ending the running session.
+      if (event.key === 'Escape') {
+        const escapeAction = resolveEscapeAction({
+          isTagInputFocused: false,
+          isShortcutsOpen,
+          isStatsOpen,
+          isVoiceListening: voiceController.isListening,
+        });
+        if (!escapeAction) return;
+        event.preventDefault();
+        if (escapeAction === 'close-shortcuts') closeShortcuts();
+        else if (escapeAction === 'close-stats') closeStats();
+        else if (escapeAction === 'stop-voice') voiceController.stop();
+        return;
+      }
+
+      const isOverlayOpen = isStatsOpen || isShortcutsOpen;
+      const isTagLocked = state.activeSession !== null || tagInput.readOnly;
+
+      if (shouldTriggerFocusShortcut(event, isOverlayOpen, isTagLocked)) {
+        event.preventDefault();
+        returnToMainWindow();
+        focusTagInputAtEnd();
+        return;
+      }
+
+      if (shouldTriggerVoiceShortcut(event, isOverlayOpen, isTagLocked)) {
+        event.preventDefault();
+        returnToMainWindow();
+        toggleVoiceInput();
+        return;
+      }
+
+      const action = resolveGlobalShortcut(event, {
+        isStatsOpen,
+        isShortcutsOpen,
+        hasActiveSession: state.activeSession !== null,
+        hasValidTag: normalizeTag(tagInput.value).length > 0,
+        isTagInputTarget: false,
+        isTagInputReadOnly: false,
+      });
+
+      if (!action) return;
+      event.preventDefault();
+
+      switch (action) {
+        case 'start':
+          handleStart();
+          break;
+        case 'toggle-pause': {
+          const status = getSessionStatus(state.activeSession);
+          if (status === 'running') handlePause();
+          else if (status === 'paused') handleResume();
+          break;
+        }
+        case 'end':
+          handleEnd();
+          break;
+        case 'toggle-stats':
+          returnToMainWindow();
+          if (isStatsOpen) closeStats();
+          else openStats();
+          break;
+      }
+    },
+    onOpenChange: () => {
+      updatePiPButton();
+      if (pipController.isOpen) {
+        pipController.sync(buildPiPSnapshot());
+      }
+    },
+    onOpenFailed: () => {
+      updatePiPButton();
+    },
+  });
+
   function renderClockAndTitle(now: number = Date.now()): void {
     const status = getSessionStatus(state.activeSession);
     const elapsedMs = getElapsedMs(state.activeSession, now);
@@ -641,6 +780,15 @@ export function mountApp(root: HTMLElement): () => void {
       } else {
         document.title = APP_TITLE;
       }
+    }
+
+    if (pipController.isOpen) {
+      pipController.sync({
+        clock: formatted,
+        status,
+        tag: state.activeSession?.tag ?? '',
+        color: getActiveTagColor(),
+      });
     }
   }
 
@@ -676,6 +824,7 @@ export function mountApp(root: HTMLElement): () => void {
       }
     }
 
+    updatePiPButton();
     renderClockAndTitle(now);
   }
 
@@ -967,6 +1116,9 @@ export function mountApp(root: HTMLElement): () => void {
     state = startSession(state, tag, now);
     saveState(state);
     lastStatsKey = '';
+    // Invoke Document PiP synchronously inside the click / Enter gesture
+    // so transient user activation is never consumed before requestWindow().
+    pipController.open(buildPiPSnapshot(now));
     renderMainControls(now);
     if (isStatsOpen) renderStats(now, true);
   }
@@ -999,6 +1151,7 @@ export function mountApp(root: HTMLElement): () => void {
     tagInput.value = '';
     lastRenderedClock = '';
     lastStatsKey = '';
+    pipController.close();
     renderMainControls(now);
     if (isStatsOpen) renderStats(now, true);
     if (window.matchMedia('(pointer: fine)').matches) {
@@ -1078,8 +1231,10 @@ export function mountApp(root: HTMLElement): () => void {
   function handleStorageEvent(event: StorageEvent): void {
     if (event.key !== STORAGE_KEY) return;
     state = loadState();
+    cachedColorSessionId = null;
     if (!state.activeSession && lastRenderedStatus !== 'idle') {
       tagInput.value = '';
+      pipController.close();
     }
     invalidateAndRender();
   }
@@ -1098,6 +1253,7 @@ export function mountApp(root: HTMLElement): () => void {
 
   function handlePageHide(): void {
     voiceController.stop();
+    pipController.dispose();
   }
 
   function openShortcuts(): void {
@@ -1231,6 +1387,11 @@ export function mountApp(root: HTMLElement): () => void {
   resumeBtn.addEventListener('click', handleResume);
   endBtn.addEventListener('click', handleEnd);
 
+  pipButton.addEventListener('click', () => {
+    if (state.activeSession !== null) {
+      pipController.open(buildPiPSnapshot());
+    }
+  });
   shortcutsButton.addEventListener('click', openShortcuts);
   closeShortcutsBtn.addEventListener('click', closeShortcuts);
   shortcutsBackdrop.addEventListener('click', (event) => {
@@ -1273,6 +1434,7 @@ export function mountApp(root: HTMLElement): () => void {
     clearInfoTimeout();
     clearVoiceMessageTimeout();
     voiceController.dispose();
+    pipController.dispose();
     resizeObserver?.disconnect();
     window.removeEventListener('storage', handleStorageEvent);
     window.removeEventListener('focus', handleVisibilityOrFocus);
