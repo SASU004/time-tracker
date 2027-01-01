@@ -33,6 +33,12 @@ import {
   startSession,
 } from './timer';
 import type { ChartData, Period, TimerStatus, TrackerState } from './types';
+import {
+  applyVoiceTranscript,
+  createVoiceInputController,
+  shouldTriggerFocusShortcut,
+  shouldTriggerVoiceShortcut,
+} from './voice';
 
 const APP_TITLE = 'Time Tracker';
 const TICK_INTERVAL_MS = 250;
@@ -121,6 +127,7 @@ export function mountApp(root: HTMLElement): () => void {
   let isComposing = false;
   let tickTimer: number | null = null;
   let infoTimeout: number | null = null;
+  let voiceMessageTimeout: number | null = null;
 
   // Build main shell
   const shell = document.createElement('div');
@@ -161,6 +168,9 @@ export function mountApp(root: HTMLElement): () => void {
   tagLabel.htmlFor = 'tag-input';
   tagLabel.textContent = 'Activity tag';
 
+  const tagInputWrap = document.createElement('div');
+  tagInputWrap.className = 'tag-input-wrap';
+
   const tagInput = document.createElement('input');
   tagInput.id = 'tag-input';
   tagInput.className = 'tag-input';
@@ -171,7 +181,24 @@ export function mountApp(root: HTMLElement): () => void {
   tagInput.spellcheck = false;
   tagInput.maxLength = 100;
 
-  tagRow.append(statusIndicator, tagLabel, tagInput);
+  const micBtn = document.createElement('button');
+  micBtn.type = 'button';
+  micBtn.className = 'mic-btn';
+  micBtn.setAttribute('aria-label', 'Voice input for tag');
+  micBtn.setAttribute('aria-pressed', 'false');
+  micBtn.title = 'Voice input (Ctrl+Shift+D)';
+  micBtn.appendChild(
+    createStrokeIcon(
+      'M8 2.25a2 2 0 0 0-2 2v3.5a2 2 0 1 0 4 0v-3.5a2 2 0 0 0-2-2ZM4.25 7.5a3.75 3.75 0 0 0 7.5 0M8 11.25v2.5M6 13.75h4',
+    ),
+  );
+
+  const voiceStatus = document.createElement('div');
+  voiceStatus.className = 'voice-status';
+  voiceStatus.setAttribute('aria-live', 'polite');
+
+  tagInputWrap.append(tagInput, micBtn);
+  tagRow.append(statusIndicator, tagLabel, tagInputWrap, voiceStatus);
 
   const timerDisplay = document.createElement('div');
   timerDisplay.className = 'timer-display';
@@ -416,6 +443,81 @@ export function mountApp(root: HTMLElement): () => void {
     }, 3500);
   }
 
+  function clearVoiceMessageTimeout(): void {
+    if (voiceMessageTimeout !== null) {
+      window.clearTimeout(voiceMessageTimeout);
+      voiceMessageTimeout = null;
+    }
+  }
+
+  function setVoiceMessage(
+    message: string,
+    kind: 'idle' | 'listening' | 'error' = 'idle',
+    autoClearMs = 0,
+  ): void {
+    clearVoiceMessageTimeout();
+    voiceStatus.textContent = message;
+    voiceStatus.dataset.kind = kind;
+    if (autoClearMs > 0) {
+      voiceMessageTimeout = window.setTimeout(() => {
+        if (!voiceController.isListening && voiceStatus.dataset.kind === kind) {
+          voiceStatus.textContent = '';
+          voiceStatus.dataset.kind = 'idle';
+        }
+      }, autoClearMs);
+    }
+  }
+
+  function focusTagInputAtEnd(): void {
+    if (tagInput.readOnly) return;
+    tagInput.focus();
+    const len = tagInput.value.length;
+    try {
+      tagInput.setSelectionRange(len, len);
+    } catch {
+      // Ignore selection errors on unsupported input states.
+    }
+  }
+
+  const voiceController = createVoiceInputController({
+    onListeningChange(listening) {
+      micBtn.classList.toggle('is-listening', listening);
+      micBtn.setAttribute('aria-pressed', String(listening));
+      micBtn.setAttribute(
+        'aria-label',
+        listening ? 'Stop voice input' : 'Voice input for tag',
+      );
+      if (listening) {
+        setVoiceMessage('Listening…', 'listening');
+      } else if (voiceStatus.dataset.kind === 'listening') {
+        setVoiceMessage('', 'idle');
+      }
+    },
+    onTranscript(transcript) {
+      if (state.activeSession !== null || tagInput.readOnly) return;
+      tagInput.value = applyVoiceTranscript(tagInput.value, transcript);
+      updateStartButtonState();
+      setVoiceMessage('', 'idle');
+      focusTagInputAtEnd();
+    },
+    onError(message) {
+      setVoiceMessage(message, 'error', 3800);
+    },
+  });
+
+  if (!voiceController.isSupported) {
+    micBtn.classList.add('is-unsupported');
+    micBtn.title = 'Voice input is unavailable in this browser';
+  }
+
+  function toggleVoiceInput(): void {
+    if (state.activeSession !== null || tagInput.readOnly || isStatsOpen) return;
+    if (voiceStatus.dataset.kind === 'error') {
+      setVoiceMessage('', 'idle');
+    }
+    voiceController.toggle();
+  }
+
   function applyAutoCapitalization(): void {
     if (tagInput.readOnly || isComposing) return;
     const raw = tagInput.value;
@@ -464,17 +566,24 @@ export function mountApp(root: HTMLElement): () => void {
       if (status === 'idle') {
         statusText.textContent = '';
         tagInput.readOnly = false;
+        micBtn.hidden = false;
         controls.replaceChildren(startBtn);
         updateStartButtonState();
       } else if (status === 'running') {
+        voiceController.stop();
+        setVoiceMessage('', 'idle');
         statusText.textContent = 'Running';
         tagInput.value = state.activeSession?.tag ?? '';
         tagInput.readOnly = true;
+        micBtn.hidden = true;
         controls.replaceChildren(pauseBtn, endBtn);
       } else {
+        voiceController.stop();
+        setVoiceMessage('', 'idle');
         statusText.textContent = 'Paused';
         tagInput.value = state.activeSession?.tag ?? '';
         tagInput.readOnly = true;
+        micBtn.hidden = true;
         controls.replaceChildren(resumeBtn, endBtn);
       }
     }
@@ -708,6 +817,7 @@ export function mountApp(root: HTMLElement): () => void {
   }
 
   function openStats(): void {
+    voiceController.stop();
     isStatsOpen = true;
     anchorMs = Date.now();
     lastStatsKey = '';
@@ -759,6 +869,8 @@ export function mountApp(root: HTMLElement): () => void {
 
   function handleStart(): void {
     if (state.activeSession !== null) return;
+    voiceController.stop();
+    setVoiceMessage('', 'idle');
     applyAutoCapitalization();
     const tag = normalizeTag(tagInput.value);
     if (!tag) return;
@@ -885,6 +997,9 @@ export function mountApp(root: HTMLElement): () => void {
   }
 
   function handleVisibilityOrFocus(): void {
+    if (document.visibilityState === 'hidden') {
+      voiceController.stop();
+    }
     const now = Date.now();
     renderClockAndTitle(now);
     if (isStatsOpen) {
@@ -893,10 +1008,33 @@ export function mountApp(root: HTMLElement): () => void {
     }
   }
 
+  function handlePageHide(): void {
+    voiceController.stop();
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && isStatsOpen) {
+    if (event.key === 'Escape') {
+      if (isStatsOpen) {
+        event.preventDefault();
+        closeStats();
+      } else if (voiceController.isListening) {
+        event.preventDefault();
+        voiceController.stop();
+      }
+      return;
+    }
+
+    const isTagLocked = state.activeSession !== null || tagInput.readOnly;
+
+    if (shouldTriggerFocusShortcut(event, isStatsOpen, isTagLocked)) {
       event.preventDefault();
-      closeStats();
+      focusTagInputAtEnd();
+      return;
+    }
+
+    if (shouldTriggerVoiceShortcut(event, isStatsOpen, isTagLocked)) {
+      event.preventDefault();
+      toggleVoiceInput();
     }
   }
 
@@ -924,9 +1062,13 @@ export function mountApp(root: HTMLElement): () => void {
     updateStartButtonState();
   });
   tagInput.addEventListener('input', () => {
+    if (voiceStatus.dataset.kind === 'error') {
+      setVoiceMessage('', 'idle');
+    }
     applyAutoCapitalization();
     updateStartButtonState();
   });
+  micBtn.addEventListener('click', toggleVoiceInput);
   tagInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && state.activeSession === null) {
       event.preventDefault();
@@ -957,6 +1099,7 @@ export function mountApp(root: HTMLElement): () => void {
   window.addEventListener('storage', handleStorageEvent);
   window.addEventListener('focus', handleVisibilityOrFocus);
   window.addEventListener('pageshow', handleVisibilityOrFocus);
+  window.addEventListener('pagehide', handlePageHide);
   window.addEventListener('keydown', handleKeydown);
   document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
@@ -972,10 +1115,13 @@ export function mountApp(root: HTMLElement): () => void {
       window.clearInterval(tickTimer);
     }
     clearInfoTimeout();
+    clearVoiceMessageTimeout();
+    voiceController.dispose();
     resizeObserver?.disconnect();
     window.removeEventListener('storage', handleStorageEvent);
     window.removeEventListener('focus', handleVisibilityOrFocus);
     window.removeEventListener('pageshow', handleVisibilityOrFocus);
+    window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('keydown', handleKeydown);
     document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
   };

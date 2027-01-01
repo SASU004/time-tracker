@@ -176,13 +176,20 @@ button:disabled {
   background-color: currentColor;
 }
 
+.tag-input-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
 .tag-input {
   width: 100%;
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--border);
   border-radius: 0;
-  padding: 10px 6px;
+  padding: 10px 36px;
   text-align: center;
   font-size: 1.05rem;
   font-weight: 400;
@@ -201,6 +208,7 @@ button:disabled {
 }
 
 .tag-input[readonly] {
+  padding: 10px 6px;
   border-bottom-color: transparent;
   color: var(--text);
   cursor: default;
@@ -208,6 +216,85 @@ button:disabled {
 
 .tag-input[readonly]:focus {
   border-bottom-color: transparent;
+}
+
+.mic-btn {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  transition: color var(--transition), background-color var(--transition),
+    box-shadow var(--transition), opacity var(--transition);
+}
+
+.mic-btn[hidden] {
+  display: none;
+}
+
+.mic-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mic-btn:hover {
+  color: var(--text);
+  background-color: var(--card-bg);
+}
+
+.mic-btn.is-unsupported {
+  opacity: 0.45;
+}
+
+.mic-btn.is-unsupported:hover {
+  opacity: 0.75;
+}
+
+.mic-btn.is-listening {
+  color: #5fd1be;
+  background-color: var(--accent-dim);
+  animation: mic-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(31, 157, 138, 0.36);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(31, 157, 138, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic-btn.is-listening {
+    animation: none;
+    box-shadow: 0 0 0 2px rgba(31, 157, 138, 0.45);
+  }
+}
+
+.voice-status {
+  min-height: 16px;
+  font-size: 0.74rem;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--text-muted);
+  text-align: center;
+  transition: color var(--transition), opacity var(--transition);
+}
+
+.voice-status[data-kind="listening"] {
+  color: #5fd1be;
+}
+
+.voice-status[data-kind="error"] {
+  color: var(--danger);
 }
 
 .timer-display {
